@@ -1,0 +1,691 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VoiceGuard - Discord voice output controller</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --panel: #ffffff; --text: #1d2026; --muted: #646b78; --line: #e2e5ea;
+    --track: #e9ecf0; --ok: #2f9e5b; --warn: #d9480f; --accent: #5865f2; --chip-ok: #e3f4ea; --chip-no: #f1f2f4;
+    --sel: #eef0fe;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #17181c; --panel: #212328; --text: #e8eaed; --muted: #9aa0aa; --line: #30333a;
+      --track: #2c2f36; --ok: #3fbf72; --warn: #ff6b3d; --accent: #7983f5; --chip-ok: #1d3a29; --chip-no: #2c2f36;
+      --sel: #2a2d45;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1000px; margin: 0 auto; padding: 24px 16px 48px; }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+  h1 { font-size: 20px; margin: 0; flex: 1; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 12px; font-weight: 600; }
+  h3 { font-size: 22px; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  select { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+  .btn { font: inherit; font-size: 14px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  .btn:hover:not(:disabled) { background: var(--track); }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .btn.danger { color: var(--warn); }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px; margin-bottom: 16px; }
+  .status { color: var(--muted); font-size: 14px; margin: 0 0 12px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; vertical-align: 1px; }
+  .dot.on { background: var(--ok); }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .msg { font-size: 13px; color: var(--muted); min-height: 1.2em; margin: 8px 0 0; }
+  .msg.err { color: var(--warn); }
+  .off { opacity: .5; }
+
+  /* ---- 5 x 5 member grid */
+  .grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+  @media (max-width: 720px) { .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .slot.empty { display: none; } }
+  @media (max-width: 420px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .slot { min-height: 104px; border-radius: 10px; }
+  .slot.empty { border: 1px dashed var(--line); }
+  .tile { display: flex; flex-direction: column; gap: 5px; width: 100%; text-align: left; font: inherit; color: var(--text); background: var(--panel);
+          border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; cursor: pointer; }
+  .tile:hover { border-color: var(--accent); background: var(--sel); }
+  /* members the bot can't act on (admin, owner, exempt role, role above the bot…) */
+  .tile.protected { opacity: .45; filter: grayscale(1); }
+  .tile.protected, .tile.protected:hover { cursor: not-allowed; border-color: var(--line); background: var(--panel); }
+  .tile .tn { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tile .tu { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: -4px; }
+  .badges { display: flex; flex-wrap: wrap; gap: 4px; font-size: 11px; }
+  .badge { padding: 1px 6px; border-radius: 999px; background: var(--chip-no); color: var(--muted); white-space: nowrap; }
+  .badge.on { background: var(--chip-ok); color: var(--ok); }
+  .badge.warn { color: var(--warn); }
+  .meter { position: relative; height: 8px; background: var(--track); border-radius: 4px; overflow: hidden; }
+  .meter.big { height: 16px; border-radius: 8px; }
+  .fill { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--ok); border-radius: inherit; transition: width .12s linear; }
+  .fill.loud { background: var(--warn); }
+  .mark { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--text); opacity: .7; }
+  .more { font-size: 13px; color: var(--muted); margin: 8px 0 0; }
+
+  /* ---- saved members not in voice */
+  #savedList { max-height: 280px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; }
+  #savedList:empty::before { content: 'Nobody else saved yet.'; display: block; padding: 10px; font-size: 13px; color: var(--muted); }
+  .srow { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; font: inherit; font-size: 14px; color: var(--text); background: none;
+          border: 0; border-top: 1px solid var(--line); padding: 7px 10px; cursor: pointer; }
+  .srow:first-child { border-top: 0; }
+  .srow:hover { background: var(--sel); }
+  .srow .sn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .srow .meta { color: var(--muted); font-size: 12px; white-space: nowrap; }
+
+  /* ---- server switches */
+  .toggles { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+  .toggles label { display: flex; gap: 8px; align-items: center; font-size: 14px; cursor: pointer; }
+  .toggles input { width: 16px; height: 16px; accent-color: var(--accent); }
+  details { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 12px; }
+  summary { cursor: pointer; font-size: 14px; color: var(--muted); }
+  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px 28px; margin-top: 12px; }
+
+  /* ---- member page */
+  .back { margin-bottom: 14px; }
+  .mhead { display: flex; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+  .mhead > div { flex: 1; min-width: 0; }
+  .msub { font-size: 14px; color: var(--muted); }
+  .live { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--muted); margin-top: 6px; font-variant-numeric: tabular-nums; }
+  .switch { display: flex; gap: 10px; align-items: center; cursor: pointer; margin-bottom: 12px; font-size: 15px; font-weight: 600; }
+  .switch input { width: 18px; height: 18px; accent-color: var(--accent); }
+
+  /* ---- setting rows (built from SPEC) */
+  .field { margin-bottom: 14px; }
+  .field:last-child { margin-bottom: 0; }
+  .field .lbl { display: flex; align-items: center; gap: 8px; font-size: 14px; margin-bottom: 4px; }
+  .field .lbl span:first-child { flex: 1; }
+  .field output { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .tag { font-size: 11px; padding: 0 6px; border-radius: 999px; background: var(--chip-no); color: var(--muted); }
+  .tag.own { background: var(--sel); color: var(--accent); }
+  .reset { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 14px; padding: 0 2px; }
+  .reset:hover { color: var(--accent); }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  .warnrow { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 14px; }
+  .warnrow span { flex: 1; }
+  input[type=text] { width: 100%; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .preview { font-size: 14px; margin: 10px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--track); overflow-wrap: anywhere; }
+  .preview b { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Voice guard</h1>
+    <select id="guild" hidden aria-label="Server"></select>
+  </header>
+
+  <p class="panel" id="versionWarn" hidden style="border-color:var(--warn);color:var(--warn)">
+    The bot is still running older code than this page. Restart the bot (close its window and run <b>voiceguard.bat</b> again), then refresh this page.
+  </p>
+
+  <!-- ================= FRONT PAGE ================= -->
+  <div id="front">
+    <section class="panel">
+      <h2>In the voice channel</h2>
+      <p class="status" id="status"><span class="dot"></span>Connecting…</p>
+      <div class="grid" id="grid"></div>
+      <p class="more" id="more" hidden></p>
+      <p class="hint" style="margin-top:10px">Greyed-out members can't be acted on by the bot and can't be opened (hover to see why). Click a member to open their page with their own sound and video settings. Members are saved by username, so their settings apply again automatically when they rejoin.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Saved members not in voice</h2>
+      <div id="savedList"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Server switches</h2>
+      <div class="toggles">
+        <label><input type="checkbox" id="volumeFilter"> Volume filter on</label>
+        <label><input type="checkbox" id="videoFilter"> Video filter on</label>
+        <label><input type="checkbox" id="dryRun"> Dry run (only log)</label>
+        <label><input type="checkbox" id="includeBots"> Include bots</label>
+        <label><input type="checkbox" id="exemptAdmins"> Exempt admins</label>
+        <label><input type="checkbox" id="autoJoin"> Auto-join voice</label>
+      </div>
+      <p class="hint" id="videoIntentWarn" hidden style="color:var(--warn)">
+        The video filter can't see attachments yet. Turn on <b>Message Content Intent</b> in the Discord Developer Portal (your app → Bot), then restart the bot.
+      </p>
+      <details>
+        <summary>Default values for members you haven't changed</summary>
+        <div class="cols">
+          <div><h2>🔊 Sound</h2><div id="defSound"></div></div>
+          <div><h2>🎞️ Video spam</h2><div id="defVideo"></div></div>
+        </div>
+      </details>
+      <p class="msg" id="saved"></p>
+    </section>
+  </div>
+
+  <!-- ================= MEMBER PAGE ================= -->
+  <div id="memberPage" hidden>
+    <button type="button" class="btn back" id="back">← All members</button>
+    <section class="panel">
+      <div class="mhead">
+        <div>
+          <h3 id="mName"></h3>
+          <div class="msub" id="mSub"></div>
+        </div>
+      </div>
+      <div id="mLiveBox" style="margin-top:14px">
+        <div class="meter big"><div class="fill" id="mFill"></div><div class="mark" id="mMark"></div></div>
+        <div class="live"><span id="mLevel">silent</span><span id="mRights"></span></div>
+      </div>
+      <p class="hint" id="mNotInVoice" hidden>Not in voice right now. These settings apply as soon as they join.</p>
+    </section>
+
+    <div id="mSettings">
+    <div class="cols" style="margin-top:0">
+      <section class="panel">
+        <label class="switch"><input type="checkbox" id="mVolumeRule"> 🔊 Sound rule on for this member</label>
+        <p class="hint" id="mVolumeOff" hidden style="color:var(--warn);margin:-6px 0 10px">The volume filter is off for the whole server (front page → Server switches).</p>
+        <div id="mSound"></div>
+      </section>
+      <section class="panel">
+        <label class="switch"><input type="checkbox" id="mVideoRule"> 🎞️ Video rule on for this member</label>
+        <p class="hint" id="mVideoOff" hidden style="color:var(--warn);margin:-6px 0 10px">The video filter is off for the whole server (front page → Server switches).</p>
+        <div id="mVideo"></div>
+        <div class="warnrow">
+          <span>Active video warnings: <b id="mWarnings">0</b></span>
+          <button type="button" class="btn" id="mResetWarnings">Reset</button>
+        </div>
+      </section>
+    </div>
+
+    <section class="panel" id="mEndingPanel">
+      <label class="switch"><input type="checkbox" id="mEndingOn"> ✏️ Add text to the end of their messages</label>
+      <label for="mEndingText" class="hint" style="display:block;margin:0 0 4px">Text to add</label>
+      <input type="text" id="mEndingText" maxlength="200" placeholder="there" autocomplete="off">
+      <p class="preview" id="mEndingPreview"></p>
+      <p class="hint">Just for fun: not saved, and cleared when the bot restarts. A bot can't edit someone's message, so it deletes theirs and reposts it with their name and avatar (Discord shows a small APP tag). Needs the <b>Manage Messages</b> and <b>Manage Webhooks</b> permissions.</p>
+      <p class="hint" id="mEndingErr" hidden style="color:var(--warn)"></p>
+    </section>
+
+    <section class="panel">
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+        <button type="button" class="btn" id="mResetAll">Use default values for everything</button>
+        <button type="button" class="btn danger" id="mForget">Forget this member</button>
+      </div>
+      <p class="hint">Values marked <span class="tag own">own</span> only apply to this member. Values marked <span class="tag">default</span> follow the defaults on the front page. Everything is saved in the database straight away.</p>
+      <p class="msg" id="mMsg"></p>
+    </section>
+    </div>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const MIN_DB = -60;
+const GRID = 25; // 5 x 5
+const API_VERSION = 4; // must match src/web.js
+
+// Every per-member setting, in the order shown.
+const SPEC = [
+  { key: 'thresholdDb', group: 'sound', label: 'Too loud above', min: -60, max: 0, step: 0.5, fmt: (v) => `${Number(v).toFixed(1)} dB`, hint: 'The line on the meter. Normal talking ≈ −35 to −20 dB, yelling ≈ −15 to −5 dB.' },
+  { key: 'loudMs', group: 'sound', label: 'Loud for at least', min: 100, max: 10000, step: 100, fmt: (v) => `${(v / 1000).toFixed(1)} s` },
+  { key: 'windowMs', group: 'sound', label: 'Within', min: 200, max: 20000, step: 100, fmt: (v) => `${(v / 1000).toFixed(1)} s` },
+  { key: 'warnings', group: 'sound', label: 'Warnings before acting', min: 0, max: 5, step: 1, fmt: String },
+  { key: 'action', group: 'sound', label: 'Action when too loud', options: [['disconnect', 'Disconnect from voice'], ['timeout', 'Timeout + disconnect'], ['kick', 'Kick from server']] },
+  { key: 'timeoutMinutes', group: 'sound', label: 'Timeout length', min: 1, max: 60, step: 1, fmt: (v) => `${v} min`, showIf: (s) => s.action === 'timeout' },
+  { key: 'videoLimit', group: 'video', label: 'Videos allowed', min: 1, max: 20, step: 1, fmt: String },
+  { key: 'videoWindowSeconds', group: 'video', label: 'Within', min: 10, max: 600, step: 10, fmt: (v) => (v >= 60 ? `${(v / 60).toFixed(v % 60 ? 1 : 0)} min` : `${v} s`) },
+  { key: 'videoWarnings', group: 'video', label: 'Warnings before timeout', min: 0, max: 5, step: 1, fmt: (v) => (Number(v) === 0 ? '0 (timeout right away)' : String(v)) },
+  { key: 'videoTimeoutMinutes', group: 'video', label: 'Timeout length', min: 5, max: 1440, step: 5, fmt: (v) => (v >= 60 ? `${+(v / 60).toFixed(2)} h` : `${v} min`) },
+  { key: 'videoWarningHours', group: 'video', label: 'A warning counts for', min: 0, max: 168, step: 1, fmt: (v) => (Number(v) === 0 ? 'forever' : v >= 24 && v % 24 === 0 ? `${v / 24} day(s)` : `${v} h`), hint: '0 = forever.' },
+];
+const SWITCHES = ['volumeFilter', 'videoFilter', 'dryRun', 'includeBots', 'exemptAdmins', 'autoJoin'];
+
+const pct = (db) => Math.max(0, Math.min(100, ((db - MIN_DB) / -MIN_DB) * 100));
+const dbText = (v) => `${Number(v).toFixed(1)} dB`;
+function ago(t) {
+  const s = (Date.now() - t) / 1000;
+  if (s < 90) return 'just now';
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} d ago`;
+}
+
+/** Build slider/select rows for one group. Returns key -> { row, input, out, tag, reset }. */
+function buildControls(container, group, { onChange, onReset, withTags }) {
+  const out = {};
+  for (const s of SPEC.filter((x) => x.group === group)) {
+    const row = document.createElement('div');
+    row.className = 'field';
+    const lbl = document.createElement('div');
+    lbl.className = 'lbl';
+    const name = document.createElement('span');
+    name.textContent = s.label;
+    const o = document.createElement('output');
+    lbl.append(name);
+    let tag = null, reset = null;
+    if (withTags) {
+      tag = document.createElement('span');
+      tag.className = 'tag';
+      reset = document.createElement('button');
+      reset.type = 'button';
+      reset.className = 'reset';
+      reset.textContent = '↺';
+      reset.title = 'Back to the default value';
+      reset.setAttribute('aria-label', `Reset ${s.label} to default`);
+      reset.onclick = () => onReset(s.key);
+      lbl.append(tag, reset);
+    }
+    lbl.append(o);
+    let input;
+    if (s.options) {
+      input = document.createElement('select');
+      for (const [v, t] of s.options) input.append(new Option(t, v));
+      input.onchange = () => onChange(s.key, input.value);
+      o.hidden = true;
+    } else {
+      input = document.createElement('input');
+      input.type = 'range';
+      Object.assign(input, { min: s.min, max: s.max, step: s.step });
+      input.oninput = () => { o.textContent = s.fmt(input.value); onChange(s.key, Number(input.value)); };
+    }
+    input.setAttribute('aria-label', s.label);
+    row.append(lbl, input);
+    if (s.hint) {
+      const h = document.createElement('div');
+      h.className = 'hint';
+      h.textContent = s.hint;
+      row.append(h);
+    }
+    container.append(row);
+    out[s.key] = { row, input, out: o, tag, reset, spec: s };
+  }
+  return out;
+}
+
+/** Show values in controls built by buildControls. own = Set of keys the member set themselves (or null). */
+function fillControls(ctrls, values, own, edited) {
+  for (const [key, c] of Object.entries(ctrls)) {
+    const v = values[key];
+    if (!(Date.now() - (edited[key] || 0) < 1500) && document.activeElement !== c.input) c.input.value = v;
+    if (!c.spec.options) c.out.textContent = c.spec.fmt(c.input.value);
+    if (c.tag) {
+      const isOwn = own.has(key);
+      c.tag.textContent = isOwn ? 'own' : 'default';
+      c.tag.className = 'tag' + (isOwn ? ' own' : '');
+      c.reset.hidden = !isOwn;
+    }
+    c.row.hidden = c.spec.showIf ? !c.spec.showIf(values) : false;
+  }
+}
+
+let guilds = [];
+let guildId = null;
+const lastEdit = {}; // server setting -> time of last local change
+const tiles = new Map(); // userId -> tile
+
+function current() { return guilds.find((g) => g.id === guildId); }
+function route() {
+  const m = location.hash.match(/^#\/member\/(.+)$/);
+  return m ? decodeURIComponent(m[1]) : null;
+}
+function openMember(username) { location.hash = '#/member/' + encodeURIComponent(username); }
+$('back').onclick = () => { location.hash = '#/'; };
+window.addEventListener('hashchange', () => { mEdited = {}; render(); window.scrollTo(0, 0); });
+
+// ---------------------------------------------------------------- render
+
+function render() {
+  const sel = $('guild');
+  sel.hidden = guilds.length < 2;
+  if (sel.options.length !== guilds.length) {
+    sel.replaceChildren(...guilds.map((g) => new Option(g.name, g.id)));
+    sel.value = guildId;
+  }
+  const g = current();
+  const username = route();
+  $('front').hidden = !!username;
+  $('memberPage').hidden = !username;
+  if (!g) { $('status').innerHTML = '<span class="dot"></span>The bot is not in any server yet.'; return; }
+  if (username) renderMember(g, username);
+  else renderFront(g);
+}
+
+// ---------------- front page
+
+const defCtrls = {
+  ...buildControls($('defSound'), 'sound', { onChange: (k, v) => queueSave(k, v) }),
+  ...buildControls($('defVideo'), 'video', { onChange: (k, v) => queueSave(k, v) }),
+};
+
+function renderFront(g) {
+  $('status').innerHTML = '';
+  const dot = document.createElement('span');
+  dot.className = 'dot' + (g.channel ? ' on' : '');
+  $('status').append(dot, g.channel ? `Listening in #${g.channel} · ${g.users.length} member(s)` : 'Not in a voice channel. Join one and the bot will follow.');
+
+  for (const f of SWITCHES) if (!(Date.now() - (lastEdit[f] || 0) < 1500)) $(f).checked = !!g.config[f];
+  $('videoIntentWarn').hidden = g.canSeeVideos;
+  fillControls(defCtrls, g.config, new Set(), lastEdit);
+
+  renderGrid(g);
+  renderSaved(g);
+}
+
+function renderGrid(g) {
+  const grid = $('grid');
+  const shown = g.users.slice(0, GRID);
+  const seen = new Set();
+  shown.forEach((u, i) => {
+    seen.add(u.id);
+    let t = tiles.get(u.id);
+    if (!t) {
+      t = document.createElement('button');
+      t.type = 'button';
+      t.className = 'tile';
+      t.innerHTML = '<span class="tn"></span><span class="tu"></span><div class="meter"><div class="fill"></div><div class="mark"></div></div><span class="badges"></span>';
+      t.onclick = () => { if (!t.classList.contains('protected')) openMember(t.dataset.username); };
+      tiles.set(u.id, t);
+    }
+    const p = u.profile;
+    const s = p?.settings || g.config;
+    t.dataset.username = p?.username || u.username;
+    t.querySelector('.tn').textContent = u.name + (u.bot ? ' 🤖' : '');
+    t.querySelector('.tu').textContent = '@' + u.username;
+    const fill = t.querySelector('.fill');
+    fill.style.width = (u.db === null ? 0 : pct(u.db)) + '%';
+    fill.classList.toggle('loud', u.db !== null && u.db >= s.thresholdDb && p?.volumeRule !== false);
+    t.querySelector('.mark').style.left = `calc(${pct(s.thresholdDb)}% - 1px)`;
+
+    const badges = [];
+    if (!p) badges.push(['not saved', '']);
+    else {
+      badges.push([p.volumeRule ? `🔊 ${s.thresholdDb} dB` : '🔊 off', p.volumeRule ? 'on' : '']);
+      badges.push([p.videoRule ? '🎞️ on' : '🎞️ off', p.videoRule ? 'on' : '']);
+      const own = Object.keys(p.overrides || {}).length;
+      if (own) badges.push([`${own} own`, '']);
+      if (p.warnings) badges.push([`⚠️ ${p.warnings}`, 'warn']);
+    }
+    if (u.ending?.enabled && u.ending.text) badges.push(['✏️', 'on']);
+    const key = JSON.stringify(badges);
+    const b = t.querySelector('.badges');
+    if (b.dataset.key !== key) {
+      b.dataset.key = key;
+      b.replaceChildren(...badges.map(([text, cls]) => {
+        const sp = document.createElement('span');
+        sp.className = 'badge ' + cls;
+        sp.textContent = text;
+        return sp;
+      }));
+    }
+    t.classList.toggle('protected', !u.canAct);
+    t.setAttribute('aria-disabled', String(!u.canAct)); // can't be opened
+    t.title = u.canAct ? `${u.name}: ${u.rights}` : `${u.name}: the bot can't act on them (${u.rights})`;
+    if (grid.children[i] !== t) grid.insertBefore(t, grid.children[i] || null);
+  });
+  for (const [id, t] of tiles) if (!seen.has(id)) { t.remove(); tiles.delete(id); }
+
+  const empties = grid.querySelectorAll('.slot.empty');
+  const need = GRID - shown.length;
+  for (let i = empties.length; i < need; i++) {
+    const e = document.createElement('div');
+    e.className = 'slot empty';
+    grid.append(e);
+  }
+  for (let i = need; i < empties.length; i++) empties[i].remove();
+  $('more').hidden = g.users.length <= GRID;
+  $('more').textContent = `+${g.users.length - GRID} more not shown (the grid holds 25).`;
+}
+
+let savedKey = '';
+function renderSaved(g) {
+  const key = JSON.stringify(g.saved.map((s) => [s.username, s.name, s.videoRule, s.volumeRule, s.overrides, s.warnings, Math.floor(s.lastSeen / 60000)]));
+  if (key === savedKey) return;
+  savedKey = key;
+  $('savedList').replaceChildren(...g.saved.map((s) => {
+    const r = document.createElement('button');
+    r.type = 'button';
+    r.className = 'srow';
+    const n = document.createElement('span');
+    n.className = 'sn';
+    n.textContent = `${s.name} `;
+    const u = document.createElement('span');
+    u.className = 'meta';
+    u.textContent = '@' + s.username;
+    n.append(u);
+    const meta = document.createElement('span');
+    meta.className = 'meta';
+    const own = Object.keys(s.overrides || {}).length;
+    meta.textContent = [s.volumeRule ? '🔊 on' : '🔊 off', s.videoRule ? '🎞️ on' : '🎞️ off', own ? `${own} own` : '', s.warnings ? `⚠️ ${s.warnings}` : '', ago(s.lastSeen)].filter(Boolean).join(' · ');
+    r.append(n, meta);
+    r.onclick = () => openMember(s.username);
+    return r;
+  }));
+}
+
+// ---------------- member page
+
+let mEdited = {}; // key -> time, for the open member
+const memberEdits = {}; // username -> { fields, overrides, at } local changes waiting for the bot to confirm
+const mCtrls = {
+  ...buildControls($('mSound'), 'sound', { onChange: (k, v) => editMember({ overrides: { [k]: v } }), onReset: (k) => editMember({ overrides: { [k]: null } }), withTags: true }),
+  ...buildControls($('mVideo'), 'video', { onChange: (k, v) => editMember({ overrides: { [k]: v } }), onReset: (k) => editMember({ overrides: { [k]: null } }), withTags: true }),
+};
+
+/** Find a member (in voice or saved) by username, with unsaved local changes applied. */
+function findMember(g, username) {
+  const user = g.users.find((u) => (u.profile?.username || u.username) === username);
+  let p = user?.profile || g.saved.find((s) => s.username === username);
+  if (!p) return { user, profile: null };
+  const e = memberEdits[username];
+  if (e && Date.now() - e.at < 2000) {
+    const overrides = { ...p.overrides };
+    const settings = { ...p.settings };
+    for (const [k, v] of Object.entries(e.overrides)) {
+      if (v === null) { delete overrides[k]; settings[k] = g.config[k]; } else { overrides[k] = v; settings[k] = v; }
+    }
+    p = { ...p, ...e.fields, overrides, settings };
+  }
+  return { user, profile: p };
+}
+
+function renderMember(g, username) {
+  const { user, profile: p } = findMember(g, username);
+  if (user && !user.canAct) { location.hash = '#/'; return; } // greyed-out members have no page
+  const s = p?.settings || g.config;
+
+  // Live sound bar: shown for anyone in voice, saved or not.
+  $('mLiveBox').hidden = !user;
+  $('mNotInVoice').hidden = !!user || !p;
+  if (user) {
+    const db = typeof user.db === 'number' ? user.db : null;
+    $('mFill').style.width = (db === null ? 0 : pct(db)) + '%';
+    $('mFill').classList.toggle('loud', db !== null && db >= s.thresholdDb && p?.volumeRule !== false);
+    $('mMark').style.left = `calc(${pct(s.thresholdDb)}% - 1px)`;
+    $('mLevel').textContent = (db === null ? 'silent' : dbText(db)) + ` · limit ${dbText(s.thresholdDb)}`;
+    $('mRights').textContent = user.canAct ? '✅ ' + user.rights : `Not manageable: ${user.rights}`;
+  }
+  $('mSettings').hidden = !p;
+  renderEnding(user, p);
+
+  if (!p) {
+    $('mName').textContent = (user?.name || '@' + username) + (user?.bot ? ' 🤖' : '');
+    $('mSub').textContent = user?.bot
+      ? `@${username} · bots aren't saved while "Include bots" is off (front page → Server switches)`
+      : user ? `@${username} · being saved…` : `@${username} · not saved in the database`;
+    return;
+  }
+  $('mName').textContent = (user?.name || p.name) + (user?.bot ? ' 🤖' : '');
+  $('mSub').textContent = `@${p.username} · ${user ? 'in voice now' : 'last seen ' + ago(p.lastSeen)} · saved since ${new Date(p.firstSeen).toLocaleDateString()}`;
+
+  if (document.activeElement !== $('mVolumeRule')) $('mVolumeRule').checked = p.volumeRule;
+  if (document.activeElement !== $('mVideoRule')) $('mVideoRule').checked = p.videoRule;
+  $('mSound').classList.toggle('off', !p.volumeRule);
+  $('mVideo').classList.toggle('off', !p.videoRule);
+  $('mVolumeOff').hidden = g.config.volumeFilter;
+  $('mVideoOff').hidden = g.config.videoFilter;
+  fillControls(mCtrls, s, new Set(Object.keys(p.overrides || {})), mEdited);
+  $('mWarnings').textContent = `${p.warnings} / ${s.videoWarnings}`;
+  $('mResetWarnings').disabled = !p.warnings;
+  $('mResetAll').disabled = !Object.keys(p.overrides || {}).length;
+}
+
+// ---------------- message ending (just for fun, memory only)
+let endEdit = null; // { userId, enabled, text, at } while typing, so live updates don't overwrite it
+let endTimer = null;
+function renderEnding(user, p) {
+  const userId = user?.id || p?.userId;
+  $('mEndingPanel').hidden = !userId;
+  if (!userId) return;
+  $('mEndingPanel').dataset.userId = userId;
+  const server = user?.ending || p?.ending || { enabled: false, text: '', error: null };
+  const local = endEdit && endEdit.userId === userId && Date.now() - endEdit.at < 2000 ? endEdit : null;
+  const e = local || server;
+  if (document.activeElement !== $('mEndingOn')) $('mEndingOn').checked = e.enabled;
+  if (document.activeElement !== $('mEndingText')) $('mEndingText').value = e.text;
+  const text = $('mEndingText').value.trim() || 'there';
+  $('mEndingPreview').replaceChildren('They type “hello” → Discord shows “hello ', Object.assign(document.createElement('b'), { textContent: text }), '”');
+  $('mEndingPreview').classList.toggle('off', !$('mEndingOn').checked);
+  $('mEndingErr').hidden = !server.error;
+  $('mEndingErr').textContent = server.error ? `Last message failed: ${server.error}` : '';
+}
+function editEnding() {
+  const userId = $('mEndingPanel').dataset.userId;
+  if (!userId) return;
+  endEdit = { userId, enabled: $('mEndingOn').checked, text: $('mEndingText').value, at: Date.now() };
+  render();
+  clearTimeout(endTimer);
+  endTimer = setTimeout(async () => {
+    const msg = $('mMsg');
+    try {
+      const res = await fetch(`/api/ending/${guildId}/${userId}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: endEdit.enabled, text: endEdit.text }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      msg.className = 'msg'; msg.textContent = 'Message ending updated ✓';
+    } catch (err) {
+      msg.className = 'msg err'; msg.textContent = 'Not changed: ' + err.message;
+      endEdit = null;
+    }
+    clearTimeout(msg._t); msg._t = setTimeout(() => (msg.textContent = ''), 2500);
+  }, 300);
+}
+$('mEndingOn').onchange = editEnding;
+$('mEndingText').oninput = editEnding;
+
+let memberTimer = null;
+let memberPending = {};
+function editMember({ fields = {}, overrides = {} }) {
+  const username = route();
+  if (!username) return;
+  const e = (memberEdits[username] ||= { fields: {}, overrides: {}, at: 0 });
+  Object.assign(e.fields, fields);
+  Object.assign(e.overrides, overrides);
+  e.at = Date.now();
+  for (const k of Object.keys(overrides)) mEdited[k] = Date.now();
+  const pend = (memberPending[username] ||= {});
+  Object.assign(pend, fields);
+  if (Object.keys(overrides).length) pend.overrides = { ...(pend.overrides || {}), ...overrides };
+  render();
+  clearTimeout(memberTimer);
+  memberTimer = setTimeout(flushMember, 250);
+}
+async function flushMember() {
+  const batch = memberPending; memberPending = {};
+  for (const [username, body] of Object.entries(batch)) await postMember(username, body);
+}
+async function postMember(username, body) {
+  const msg = $('mMsg');
+  try {
+    const res = await fetch(`/api/member/${guildId}/${encodeURIComponent(username)}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    msg.className = 'msg'; msg.textContent = 'Saved to the database ✓';
+  } catch (e) {
+    msg.className = 'msg err'; msg.textContent = 'Not saved: ' + e.message;
+    delete memberEdits[username]; // snap back to the real values
+    mEdited = {};
+  }
+  clearTimeout(msg._t); msg._t = setTimeout(() => (msg.textContent = ''), 2500);
+}
+
+$('mVolumeRule').onchange = (e) => editMember({ fields: { volumeRule: e.target.checked } });
+$('mVideoRule').onchange = (e) => editMember({ fields: { videoRule: e.target.checked } });
+$('mResetWarnings').onclick = () => {
+  const username = route();
+  if (!username) return;
+  editMember({ fields: { warnings: 0 } });
+  delete memberPending[username]?.warnings;
+  postMember(username, { resetWarnings: true });
+};
+$('mResetAll').onclick = () => {
+  const g = current(); const username = route();
+  const { profile } = g ? findMember(g, username) : {};
+  if (!profile) return;
+  const overrides = Object.fromEntries(Object.keys(profile.overrides || {}).map((k) => [k, null]));
+  mEdited = {};
+  editMember({ overrides });
+};
+$('mForget').onclick = async () => {
+  const username = route();
+  if (!username || !confirm(`Forget @${username}? Their saved settings are removed from the database. If they're in voice, they're saved again with default values.`)) return;
+  await fetch(`/api/forget/${guildId}/${encodeURIComponent(username)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  location.hash = '#/';
+};
+
+// ---------------------------------------------------------------- server settings
+
+let saveTimer, pending = {};
+function queueSave(field, value) {
+  lastEdit[field] = Date.now();
+  pending[field] = value;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(save, 250);
+  render();
+}
+async function save() {
+  const body = pending; pending = {};
+  const msg = $('saved');
+  try {
+    const res = await fetch(`/api/config/${guildId}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    const g = current(); if (g) g.config = data.config;
+    msg.className = 'msg'; msg.textContent = 'Saved ✓';
+  } catch (e) {
+    msg.className = 'msg err'; msg.textContent = 'Not saved: ' + e.message;
+    for (const f of Object.keys(body)) lastEdit[f] = 0;
+  }
+  clearTimeout(msg._t); msg._t = setTimeout(() => (msg.textContent = ''), 2500);
+}
+for (const f of SWITCHES) $(f).addEventListener('change', (e) => queueSave(f, e.target.checked));
+
+$('guild').addEventListener('change', (e) => {
+  guildId = e.target.value;
+  for (const t of tiles.values()) t.remove();
+  tiles.clear();
+  for (const k of Object.keys(lastEdit)) lastEdit[k] = 0;
+  savedKey = '';
+  location.hash = '#/';
+  render();
+});
+
+function connect() {
+  const es = new EventSource('/api/live');
+  es.onmessage = (e) => {
+    guilds = JSON.parse(e.data);
+    if (!guilds.some((g) => g.id === guildId)) guildId = guilds[0]?.id ?? null;
+    $('versionWarn').hidden = !guilds.length || guilds[0].apiVersion === API_VERSION;
+    try {
+      render();
+    } catch (err) {
+      console.error(err); // keep receiving updates even if one frame fails to draw
+    }
+  };
+  es.onerror = () => {
+    $('status').innerHTML = '<span class="dot"></span>Lost connection to the bot. Is it still running?';
+  };
+}
+connect();
+</script>
+</body>
+</html>
