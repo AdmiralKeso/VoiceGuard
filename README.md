@@ -1,4 +1,4 @@
-# MicGuard
+# VoiceGuard
 
 A Discord bot that sits in your voice channel and removes people whose mic is far too loud and also if they are spamming videos. It runs on your own PC locally with Node.js and only works while it's running.
 It can:
