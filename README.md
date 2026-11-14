@@ -34,9 +34,9 @@ It can:
 
 ### 3. Instructions to run
 
-Windows:
-   - click the voiceguard.bat
-Mac, Linux etc
+* Windows:
+   - click the voiceguard.bat.
+* Mac, Linux etc
    - In the terminal:
       - "npm install" (only once).
       - "npm start".
